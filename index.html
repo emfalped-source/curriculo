@@ -276,7 +276,7 @@ function iniciar(){
   $("login").style.display="none";$("app").style.display="";$("user").textContent="Carregando...";
   srv("inicio").then(function(d){
     EST.pessoa=d.eu;EST.turmas=d.turmas;EST.comps=d.componentes;
-    montar();
+    montar();enviarPendentes();
   }).catch(function(e){if(EST.token)falha(e)});
 }
 function mostrarUser(){var p=EST.pessoa;$("user").textContent=p.nome+" · "+p.perfil;$("bt-sair").style.display="";$("bt-conta").style.display="";$("ab-painel").style.display=p.perfil==="Coordenação"?"":"none"}
@@ -534,15 +534,34 @@ function desenharReg(){
     if(campo==="consol"&&(novo==="Sim"||novo==="Parcial"))x.dada="Sim";
     salvar(cod);
   }});
-  $("r-lista").querySelectorAll("[data-obs]").forEach(function(i){i.onchange=function(){var cod=i.dataset.obs;(EST.registros[cod]=EST.registros[cod]||{}).obs=i.value;salvar(cod)}});
+  // a observação salva sozinha 1,5 s depois que o professor para de digitar
+  $("r-lista").querySelectorAll("[data-obs]").forEach(function(i){
+    var t=null;
+    function guardarObs(){clearTimeout(t);t=null;var cod=i.dataset.obs,x=EST.registros[cod]=EST.registros[cod]||{};if((x.obs||"")===i.value)return;x.obs=i.value;salvar(cod,true)}
+    i.oninput=function(){clearTimeout(t);t=setTimeout(guardarObs,1500);var q=document.querySelector('[data-quem="'+i.dataset.obs+'"]');if(q)q.textContent="Digitando..."};
+    i.onchange=guardarObs;
+  });
 }
-function salvar(cod){
+// Marcação que não chegou ao servidor (sem internet) fica guardada no aparelho e é enviada sozinha depois.
+function pendentes(){try{return JSON.parse(ls("curriculo_pendentes")||"{}")||{}}catch(e){return {}}}
+function guardarPendentes(p){ls("curriculo_pendentes",JSON.stringify(p))}
+function enviarRegistro(dado){
+  var k=[dado.turma,dado.componente,dado.codigo].join("|"),p=pendentes();p[k]=dado;guardarPendentes(p);
+  return srv("salvarRegistro",dado).then(function(r){var p2=pendentes();if(p2[k]&&JSON.stringify(p2[k])===JSON.stringify(dado)){delete p2[k];guardarPendentes(p2)}return r},function(e){if(!/conex/i.test(e.message)){var p3=pendentes();delete p3[k];guardarPendentes(p3)}throw e});
+}
+function enviarPendentes(){
+  if(!EST.token)return;var p=pendentes(),ks=Object.keys(p);if(!ks.length)return;
+  ks.reduce(function(c,k){return c.then(function(){return enviarRegistro(p[k])})},Promise.resolve())
+    .then(function(){aviso(ks.length===1?"Marcação feita sem internet foi salva.":ks.length+" marcações feitas sem internet foram salvas.")}).catch(function(){});
+}
+window.addEventListener("online",enviarPendentes);
+function salvar(cod,semRedesenhar){
   var x=EST.registros[cod],t=$("r-turma").value,comp=$("r-comp").value;
-  desenharReg();
+  if(!semRedesenhar)desenharReg();
   var q=document.querySelector('[data-quem="'+cod+'"]');if(q)q.textContent="Salvando...";
-  srv("salvarRegistro",{turma:t,componente:comp,codigo:cod,dada:x.dada||"",consol:x.consol||"",obs:x.obs||""}).then(function(r){
+  enviarRegistro({turma:t,componente:comp,codigo:cod,dada:x.dada||"",consol:x.consol||"",obs:x.obs||""}).then(function(r){
     x.nome=r.nome;x.data=r.data;var q=document.querySelector('[data-quem="'+cod+'"]');if(q)q.textContent="Salvo. Última marcação: "+r.nome+" em "+r.data;
-  }).catch(function(e){falha(e);var q=document.querySelector('[data-quem="'+cod+'"]');if(q)q.textContent="Não foi salvo. Tente de novo."});
+  }).catch(function(e){var q=document.querySelector('[data-quem="'+cod+'"]');if(q)q.textContent=/conex/i.test(e.message)?"Sem internet: guardado neste aparelho. Vai para o servidor quando a conexão voltar.":"Não foi salvo: "+e.message});
 }
 
 /* ---------- painel ---------- */
